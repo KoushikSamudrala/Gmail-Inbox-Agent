@@ -4,6 +4,10 @@
 
 ---
 
+## 🎬 Demo
+
+https://github.com/user-attachments/assets/4e809ae2-f094-4821-8e6b-a4666fc30359
+
 ## 🤖 Claude Desktop + MCP Integration
 
 This workflow is fully accessible via **Claude Desktop** through an MCP (Model Context Protocol) integration with n8n.
