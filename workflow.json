@@ -1,0 +1,374 @@
+{
+  "name": "Gmail Inbox Agent — Gemini Classifier + Rejection Drafter",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [{ "field": "hours" }]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [-2000, 192],
+      "id": "5465824a-d6a6-423b-a0b2-dd502c7bd689",
+      "name": "⏰ Run Every Hour",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "returnAll": true,
+        "filters": {
+          "q": "newer_than:1d -label:processed -in:draft"
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [-1760, 192],
+      "id": "2d471a4a-2c5e-4f0b-ab96-8b9966a9b1ca",
+      "name": "📥 Get Unprocessed Emails",
+      "webhookId": "a13431e5-602a-471d-9a92-5d7357e377d1",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "cond-sender-check",
+              "leftValue": "={{ $json.From }}",
+              "rightValue": "your-email@gmail.com",
+              "operator": {
+                "type": "string",
+                "operation": "notContains"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2,
+      "position": [-1520, 192],
+      "id": "ed68b89c-b350-4930-9eb6-0d180115864c",
+      "name": "🔍 Skip Emails Sent By Me"
+    },
+    {
+      "parameters": {
+        "jsCode": "const emailText = ($input.first().json.text || $input.first().json.snippet || '').replace(/\\n/g, ' ');\n\nconst prompt = `Analyze this email and return ONLY a valid JSON object. No markdown, no backticks, no explanation.\n\nClassify into exactly one of these categories: Job Application Related, General Purpose, Action Needed.\n\nIf it is a job rejection email set is_rejection to true and write a draft_reply in the SAME LANGUAGE as the email. The reply must start with Dear Hiring Team or the specific name if found, \nthank them, politely request specific feedback, be under 150 words, and end with \nSincerely \n[Your Name].\n\nIf NOT a rejection set is_rejection to false and draft_reply to null.\n\nReturn exactly this JSON shape:\n{\"category\": \"one of the 3 categories\", \"is_rejection\": true or false, \"draft_reply\": {\"subject\": \"subject string or null\", \"body\": \"body string or null\"}}\n\nEmail to analyze: ${emailText}`;\n\nreturn {\n  messageId: $input.first().json.id,\n  threadId: $input.first().json.threadId,\n  from: $input.first().json.from,\n  subject: $input.first().json.subject,\n  snippet: $input.first().json.snippet,\n  geminiBody: {\n    contents: [\n      {\n        parts: [\n          { text: prompt }\n        ]\n      }\n    ],\n    generationConfig: {\n      responseMimeType: \"application/json\"\n    }\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-1312, 192],
+      "id": "775753cb-33d5-464f-82fc-bc742cdde44e",
+      "name": "🔨 Build Gemini Payload"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=YOUR_GEMINI_API_KEY",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.geminiBody) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-1072, 192],
+      "id": "258d15d2-1890-43cb-bff4-20247c49c367",
+      "name": "🤖 Gemini: Classify Email"
+    },
+    {
+      "parameters": {
+        "jsCode": "const geminiRaw = $input.first().json;\nconst emailItem = $('🔨 Build Gemini Payload').item.json;\n\nlet analysis;\ntry {\n  const rawText = geminiRaw.candidates[0].content.parts[0].text;\n  analysis = JSON.parse(rawText);\n} catch(e) {\n  analysis = {\n    category: 'General Purpose',\n    is_rejection: false,\n    draft_reply: null\n  };\n}\n\nconst labelName = analysis.category.replace(/ /g, '-');\n\nreturn {\n  messageId: emailItem.messageId,\n  threadId: emailItem.threadId,\n  from: emailItem.from,\n  subject: emailItem.subject,\n  snippet: emailItem.snippet,\n  category: analysis.category,\n  categoryLabel: labelName,\n  is_rejection: analysis.is_rejection === true,\n  draft_subject: analysis.draft_reply ? analysis.draft_reply.subject : null,\n  draft_body: analysis.draft_reply ? analysis.draft_reply.body : null\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-832, 192],
+      "id": "9b42c009-5dd7-40db-a6f3-36cceee2a544",
+      "name": "🔧 Parse Gemini Response"
+    },
+    {
+      "parameters": {
+        "resource": "label",
+        "returnAll": true
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [-592, 192],
+      "id": "557d313d-1100-4611-bed6-a1d3ed1a07b9",
+      "name": "📋 Get All Gmail Labels",
+      "webhookId": "1d53c3d1-4ddc-4721-b681-93c3e0dabb45",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const parsedEmail = $('🔧 Parse Gemini Response').first().json;\nconst existingLabels = $input.all().map(item => item.json.name);\n\nconst labelsNeeded = [parsedEmail.categoryLabel, 'processed'];\nconst labelsToCreate = labelsNeeded.filter(l => !existingLabels.includes(l));\nconst existingLabelIds = {};\n\nfor (const item of $input.all()) {\n  existingLabelIds[item.json.name] = item.json.id;\n}\n\nreturn {\n  ...parsedEmail,\n  labelsToCreate,\n  existingLabelIds: JSON.stringify(existingLabelIds)\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-352, 192],
+      "id": "2b61c113-174b-4162-b9b2-6f0ab3968b97",
+      "name": "🔎 Check Which Labels Exist"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-labels-needed",
+              "leftValue": "={{ $json.labelsToCreate.length }}",
+              "rightValue": 0,
+              "operator": { "type": "number", "operation": "gt" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-112, 192],
+      "id": "46693cc4-13bc-4e40-a0aa-d02599459f5a",
+      "name": "❓ New Labels Needed?"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst labelsToCreate = data.labelsToCreate;\n\nreturn labelsToCreate.map(labelName => ({\n  ...data,\n  labelToCreate: labelName\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [128, 64],
+      "id": "ad3effcb-3d29-467b-88bd-0fac01dc670a",
+      "name": "📝 Expand Labels To Create"
+    },
+    {
+      "parameters": {
+        "resource": "label",
+        "operation": "create",
+        "name": "={{ $json.labelToCreate }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [368, 64],
+      "id": "92ae134a-23b9-4dbd-a7e6-bddb21a21ee9",
+      "name": "🏷️ Create Missing Label",
+      "webhookId": "5af0fdb0-fe55-4723-82d4-b74eb13f5c73",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const emailData = $('🔎 Check Which Labels Exist').first().json;\nreturn emailData;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [608, 192],
+      "id": "c7a15a52-c85a-4417-920d-5ec85b86b91b",
+      "name": "🔗 Merge — Restore Email Context"
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.messageId }}",
+        "labelIds": ["Label_10"]
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [848, 192],
+      "id": "b4bd2215-62df-4a2d-b886-019701840f53",
+      "name": "🏷️ Apply Category Label",
+      "webhookId": "22fb42ca-515c-4d4d-89ae-266c08df805d",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-rejection-check",
+              "leftValue": "={{ $('🔗 Merge — Restore Email Context').item.json.is_rejection }}",
+              "rightValue": true,
+              "operator": { "type": "boolean", "operation": "equals" }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [1040, 192],
+      "id": "e09226a7-d1f6-4712-b805-33a5f12276d0",
+      "name": "❓ Is Job Rejection?"
+    },
+    {
+      "parameters": {
+        "resource": "draft",
+        "subject": "={{ $('🔧 Parse Gemini Response').item.json.subject }}",
+        "message": "={{ $('🔗 Merge — Restore Email Context').item.json.draft_body }}",
+        "options": {
+          "threadId": "={{ $json.threadId }}",
+          "sendTo": "={{ $('🔗 Merge — Restore Email Context').item.json.from }}"
+        }
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1328, 64],
+      "id": "a8d17390-a7ff-49db-b77d-a2d4ca2ebac1",
+      "name": "✉️ Create Draft Feedback Reply",
+      "webhookId": "2fc32e79-9257-453b-954e-d030f7b73076",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.id }}",
+        "labelIds": "={{ Draft-Created }}"
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1568, 64],
+      "id": "a119ce10-5670-4bd1-adc1-09af474fc5df",
+      "name": "🏷️ Label: Draft-Created",
+      "webhookId": "6b77ecb2-ff62-42c8-abd5-166b42a68d7d",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.id }}",
+        "labelIds": "={{ \"processed\" }}"
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1808, 64],
+      "id": "a9821446-c4d3-430c-b01b-5be22b80681d",
+      "name": "🏷️ Label: Processed (Rejection Path)",
+      "webhookId": "649d07c4-59d9-4c53-8d58-758ba92eb53a",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "addLabels",
+        "messageId": "={{ $json.id }}",
+        "labelIds": ["Label_8"]
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [1328, 304],
+      "id": "896b355e-5517-4f53-80f2-0e2ff807a685",
+      "name": "🏷️ Label: Processed (Normal Path)",
+      "webhookId": "6ecac7a1-1d7f-47da-b4fa-82190382c8fc",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "YOUR_GMAIL_CREDENTIAL_ID",
+          "name": "Gmail OAuth2"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "⏰ Run Every Hour": { "main": [[{ "node": "📥 Get Unprocessed Emails", "type": "main", "index": 0 }]] },
+    "📥 Get Unprocessed Emails": { "main": [[{ "node": "🔍 Skip Emails Sent By Me", "type": "main", "index": 0 }]] },
+    "🔍 Skip Emails Sent By Me": { "main": [[{ "node": "🔨 Build Gemini Payload", "type": "main", "index": 0 }]] },
+    "🔨 Build Gemini Payload": { "main": [[{ "node": "🤖 Gemini: Classify Email", "type": "main", "index": 0 }]] },
+    "🤖 Gemini: Classify Email": { "main": [[{ "node": "🔧 Parse Gemini Response", "type": "main", "index": 0 }]] },
+    "🔧 Parse Gemini Response": { "main": [[{ "node": "📋 Get All Gmail Labels", "type": "main", "index": 0 }]] },
+    "📋 Get All Gmail Labels": { "main": [[{ "node": "🔎 Check Which Labels Exist", "type": "main", "index": 0 }]] },
+    "🔎 Check Which Labels Exist": { "main": [[{ "node": "❓ New Labels Needed?", "type": "main", "index": 0 }]] },
+    "❓ New Labels Needed?": {
+      "main": [
+        [{ "node": "📝 Expand Labels To Create", "type": "main", "index": 0 }],
+        [{ "node": "🔗 Merge — Restore Email Context", "type": "main", "index": 0 }]
+      ]
+    },
+    "📝 Expand Labels To Create": { "main": [[{ "node": "🏷️ Create Missing Label", "type": "main", "index": 0 }]] },
+    "🏷️ Create Missing Label": { "main": [[{ "node": "🔗 Merge — Restore Email Context", "type": "main", "index": 0 }]] },
+    "🔗 Merge — Restore Email Context": { "main": [[{ "node": "🏷️ Apply Category Label", "type": "main", "index": 0 }]] },
+    "🏷️ Apply Category Label": { "main": [[{ "node": "❓ Is Job Rejection?", "type": "main", "index": 0 }]] },
+    "❓ Is Job Rejection?": {
+      "main": [
+        [{ "node": "✉️ Create Draft Feedback Reply", "type": "main", "index": 0 }],
+        [{ "node": "🏷️ Label: Processed (Normal Path)", "type": "main", "index": 0 }]
+      ]
+    },
+    "✉️ Create Draft Feedback Reply": { "main": [[{ "node": "🏷️ Label: Draft-Created", "type": "main", "index": 0 }]] },
+    "🏷️ Label: Draft-Created": { "main": [[{ "node": "🏷️ Label: Processed (Rejection Path)", "type": "main", "index": 0 }]] }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "timezone": "Europe/Berlin"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  }
+}
